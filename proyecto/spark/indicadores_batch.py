@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Indicadores HN (Spark por lotes) a partir de los JSON capturados.
 
 1. Limpieza: descarta historias borradas/muertas, tipos distintos de story y
@@ -149,7 +150,7 @@ calidad = (spark.createDataFrame(
 # ---------- 6. Escritura JSON ----------
 for nombre, df in [("ind1_velocidad", ind1), ("ind2_dominios", ind2),
                    ("serie_ciclos", serie), ("calidad", calidad)]:
-    df.coalesce(1).write.mode("overwrite").json(f"{DESTINO}/{nombre}")
+    df.coalesce(1).write.mode("overwrite").json("{}/{}".format(DESTINO, nombre))
 
 print("=== CALIDAD ===")
 calidad.show(truncate=False)

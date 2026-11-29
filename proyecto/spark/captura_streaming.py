@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Captura: Kafka (hn_top_stories) -> Spark Structured Streaming -> JSON por línea.
 
 Lee el tópico desde el inicio, aplica un esquema explícito a cada mensaje,
