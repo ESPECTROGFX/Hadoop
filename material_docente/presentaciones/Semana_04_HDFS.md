@@ -1,951 +1,423 @@
-# Semana 4 — Guía de comandos HDFS
+# Semana 4 — HDFS: almacenar datos en un mundo distribuido
 
-## 1. Introducción
+## 1. El problema antes de HDFS
 
-HDFS (*Hadoop Distributed File System*) permite almacenar y administrar archivos dentro de un sistema distribuido. Durante esta sesión utilizaremos la línea de comandos para interactuar directamente con HDFS y realizar operaciones similares a las que habitualmente ejecutamos sobre un sistema de archivos tradicional.
+En las primeras semanas vimos que Big Data no surge simplemente porque existan grandes cantidades de información. El problema aparece cuando el volumen, la velocidad o las características de los datos comienzan a superar las capacidades prácticas y económicas de las arquitecturas tradicionales.
 
-El objetivo no es memorizar todos los comandos. Lo importante es comprender **qué operación estamos realizando, dónde se encuentran los datos y cómo podemos administrarlos dentro de HDFS**.
+Una primera respuesta podría parecer evidente: si necesitamos almacenar más información, utilizamos un computador con mayor capacidad. Esta estrategia corresponde al **escalamiento vertical o scale-up**: aumentar memoria, almacenamiento o capacidad de procesamiento de una misma máquina.
 
-La mayoría de las operaciones que utilizaremos siguen esta estructura:
+Sin embargo, este enfoque presenta límites. Los equipos de mayor capacidad son progresivamente más costosos, existe un límite físico para seguir ampliándolos y, además, concentrar los datos y servicios en una sola máquina introduce un problema importante: **si esa máquina falla, el sistema completo puede verse afectado**.
 
-```bash
-hdfs dfs <comando> <argumentos>
-```
+La alternativa que comenzó a adquirir importancia con el crecimiento de Internet fue utilizar muchos computadores trabajando conjuntamente: **escalamiento horizontal o scale-out**.
 
-Por ejemplo:
+Pero esto genera una nueva pregunta:
 
-```bash
-hdfs dfs -ls /
-```
+> **¿Cómo almacenamos un archivo utilizando múltiples computadores y conseguimos que para el usuario siga comportándose como un único sistema?**
 
-Este comando solicita a HDFS listar el contenido de su directorio raíz.
+HDFS surge precisamente para responder a este tipo de problema.
 
 ---
 
-# 2. Antes de comenzar: Linux y HDFS no son lo mismo
+# 2. El antecedente: Google tenía un problema
 
-Uno de los aspectos más importantes al comenzar a trabajar con Hadoop es distinguir entre:
+A comienzos de los años 2000, Google enfrentaba un desafío de escala extraordinario. Su motor de búsqueda necesitaba capturar, almacenar y procesar enormes cantidades de información proveniente de Internet.
 
-* el **sistema de archivos local** de Linux;
-* el **sistema de archivos distribuido HDFS**.
+Utilizar servidores cada vez más grandes no era una solución suficientemente escalable. Google comenzó a construir su infraestructura utilizando grandes cantidades de servidores relativamente económicos.
 
-Cuando estamos conectados a nuestro servidor mediante una terminal, podemos trabajar simultáneamente con ambos.
+Esto generó un principio importante:
+
+> **En una infraestructura compuesta por miles de computadores, los fallos dejan de ser excepcionales y pasan a formar parte del funcionamiento normal del sistema.**
+
+Si tenemos un computador, esperamos que funcione.
+
+Si tenemos diez, eventualmente alguno fallará.
+
+Si tenemos miles, debemos diseñar suponiendo que **siempre habrá algún equipo, disco o componente que esté fallando**.
+
+La arquitectura, por tanto, no puede intentar evitar completamente los fallos. Debe ser capaz de **seguir funcionando a pesar de ellos**.
+
+---
+
+# 3. Google File System: el antecedente directo
+
+En 2003, Google publicó el artículo **The Google File System (GFS)**.
+
+La propuesta introducía una manera diferente de pensar el almacenamiento: en lugar de guardar un archivo completo en un único servidor, podía **dividirse y distribuirse entre diferentes máquinas**.
+
+La infraestructura podía construirse utilizando numerosos computadores y el propio sistema debía encargarse de administrar dónde estaban almacenadas las distintas partes de los archivos.
+
+Este trabajo se convirtió posteriormente en una de las principales inspiraciones para Hadoop.
+
+Como vimos al estudiar la historia de Hadoop, Doug Cutting y Mike Cafarella trabajaban en el proyecto Nutch y utilizaron las ideas publicadas por Google para desarrollar alternativas abiertas.
+
+De esa evolución surgiría **Hadoop Distributed File System (HDFS)**.
+
+Por eso podemos establecer la relación:
+
+**Google File System (GFS) → inspiración → Hadoop Distributed File System (HDFS).**
+
+---
+
+# 4. ¿Qué es HDFS?
+
+**HDFS significa Hadoop Distributed File System.**
+
+Es el sistema de archivos distribuido utilizado por Hadoop para almacenar grandes cantidades de información utilizando múltiples computadores.
+
+La palabra fundamental aquí es **distribuido**.
+
+Cuando guardamos normalmente un archivo:
+
+`ventas.csv`
+
+pensamos que ese archivo se encuentra almacenado en un disco.
+
+Con HDFS debemos cambiar ese modelo mental.
+
+Un archivo puede ser:
+
+**dividido → distribuido → replicado**
+
+entre diferentes computadores pertenecientes al clúster.
+
+Para el usuario sigue existiendo conceptualmente un archivo, pero físicamente sus datos pueden encontrarse distribuidos entre diferentes máquinas.
+
+---
+
+# 5. Una analogía sencilla: un libro demasiado grande
+
+Supongamos que tenemos un libro de **1.000 páginas** y ninguna biblioteca dispone de espacio suficiente para conservarlo completo.
+
+Podríamos dividirlo:
+
+* páginas 1–250;
+* páginas 251–500;
+* páginas 501–750;
+* páginas 751–1.000.
+
+Y guardar cada parte en una biblioteca diferente.
+
+Acabamos de resolver el problema de capacidad, pero aparece otro:
+
+**¿qué ocurre si una de las bibliotecas pierde su parte del libro?**
+
+Perderíamos una sección completa.
+
+Podemos solucionar el problema haciendo varias copias de cada parte y distribuyéndolas entre diferentes bibliotecas.
+
+Ahora tenemos dos principios esenciales de HDFS:
+
+**distribución + replicación.**
+
+La distribución permite escalar.
+
+La replicación contribuye a tolerar fallos.
+
+---
+
+# 6. Los bloques: la unidad fundamental de HDFS
+
+HDFS no trata necesariamente un archivo grande como una única unidad física.
+
+Lo divide en unidades denominadas **bloques**.
+
+Podemos imaginar un archivo:
+
+`datos.csv`
+
+que se divide conceptualmente en:
+
+`Bloque A | Bloque B | Bloque C | Bloque D`
+
+Los bloques pueden almacenarse en diferentes computadores.
 
 Por ejemplo:
 
-```bash
-ls
+| Computador | Contenido |
+| ---------- | --------- |
+| Nodo 1     | Bloque A  |
+| Nodo 2     | Bloque B  |
+| Nodo 3     | Bloque C  |
+| Nodo 4     | Bloque D  |
+
+Esto permite que un archivo pueda superar incluso la capacidad individual de almacenamiento de una máquina.
+
+### Ejemplo
+
+Supongamos, de manera simplificada, que tenemos un archivo de **500 MB** y trabajamos con bloques de **128 MB**.
+
+El archivo necesitaría cuatro bloques:
+
+* bloque 1 → 128 MB
+* bloque 2 → 128 MB
+* bloque 3 → 128 MB
+* bloque 4 → 116 MB
+
+El último bloque no necesita ocupar artificialmente 128 MB: contiene solamente los datos restantes.
+
+El concepto importante no es memorizar esta operación, sino comprender que **HDFS fragmenta archivos grandes para poder distribuirlos**.
+
+---
+
+# 7. NameNode y DataNodes
+
+Ahora aparece un problema.
+
+Si distribuimos miles o millones de bloques entre numerosos computadores:
+
+**¿quién sabe dónde está cada cosa?**
+
+HDFS utiliza una arquitectura en la que podemos distinguir dos roles fundamentales.
+
+### NameNode
+
+El **NameNode** administra los metadatos del sistema de archivos.
+
+Mantiene información como:
+
+* qué archivos existen;
+* cómo está organizado el sistema de directorios;
+* en qué bloques está dividido un archivo;
+* dónde se encuentran esos bloques.
+
+Una buena analogía es pensar en el **catálogo de una biblioteca**.
+
+El catálogo no contiene necesariamente los libros, pero sabe **qué libros existen y dónde encontrarlos**.
+
+### DataNodes
+
+Los **DataNodes** son los nodos que almacenan físicamente los bloques de datos.
+
+Podemos representarlo así:
+
+<p align="center">
+  <img
+    src="./images/semana_04/IMG_01.png"
+    alt="Portada del libro Fundamentos de Big Data"
+    width="700">
+</p>
+
+El NameNode administra información sobre la ubicación.
+
+Los DataNodes almacenan los datos.
+
+---
+
+# 8. Una distinción fundamental: datos y metadatos
+
+Esta arquitectura permite introducir una diferencia importante.
+
+**Datos:** el contenido real de nuestros archivos.
+
+**Metadatos:** información que describe cómo y dónde están organizados esos datos.
+
+Por ejemplo:
+
+```text
+ventas.csv
 ```
 
-muestra archivos y directorios del **sistema de archivos local**.
+contiene datos.
 
-En cambio:
+Pero información como:
 
-```bash
-hdfs dfs -ls /
+```text
+ventas.csv → bloques 14, 27 y 38
+bloque 14 → DataNode 1
+bloque 27 → DataNode 3
+bloque 38 → DataNode 2
 ```
 
-muestra archivos y directorios almacenados en **HDFS**.
+corresponde a **metadatos**.
+
+Esta separación ayuda a comprender por qué el NameNode cumple una función diferente de los DataNodes.
+
+---
+
+# 9. El segundo gran problema: ¿qué ocurre cuando falla un nodo?
+
+Supongamos que tenemos:
+
+```text
+Archivo → A + B + C
+```
+
+y los bloques están almacenados así:
+
+```text
+Nodo 1 → A
+Nodo 2 → B
+Nodo 3 → C
+```
+
+Si el Nodo 2 falla, perdemos B.
+
+Por eso HDFS incorpora **replicación**.
+
+En lugar de almacenar una única copia de cada bloque, podemos mantener múltiples copias distribuidas entre diferentes DataNodes.
+
+Por ejemplo:
+
+```text
+Nodo 1 → A, C
+Nodo 2 → B, A
+Nodo 3 → C, B
+```
+
+Ahora, si desaparece un nodo, existen otras copias disponibles.
+
+La idea central es:
+
+> **HDFS no supone que el hardware nunca fallará; diseña el almacenamiento considerando que los fallos ocurrirán.**
+
+Esto constituye la **tolerancia a fallos**.
+
+---
+
+# 10. Replicación no significa simplemente respaldo
+
+Aquí conviene evitar una confusión.
+
+La replicación de HDFS no debe entenderse simplemente como realizar periódicamente un *backup* tradicional.
+
+Las réplicas forman parte del funcionamiento de la arquitectura distribuida y permiten mantener los bloques disponibles cuando determinados nodos dejan de funcionar.
 
 Por tanto:
 
-```text
-Linux local                         HDFS
--------------------------------------------------------
-ls                                  hdfs dfs -ls /
-mkdir datos                         hdfs dfs -mkdir /datos
-rm archivo.txt                      hdfs dfs -rm /archivo.txt
-```
-
-Aunque las operaciones pueden parecer similares, **estamos trabajando sobre sistemas de archivos diferentes**.
-
-Esta distinción será fundamental durante toda la práctica.
+**backup** y **replicación** están relacionados con protección de información, pero **no son conceptos equivalentes**.
 
 ---
 
-# 3. Consultar la ayuda de HDFS
+# 11. ¿Cómo sabe HDFS si los DataNodes siguen funcionando?
 
-Antes de memorizar comandos, debemos saber cómo consultar la documentación disponible desde la propia terminal.
+Los DataNodes se comunican periódicamente con el NameNode.
 
-Podemos utilizar:
+Una forma sencilla de comprenderlo es imaginar que cada DataNode informa:
 
-```bash
-hdfs dfs -help
-```
+> "Sigo aquí."
 
-Esto muestra los comandos disponibles.
+Estas señales se conocen como **heartbeats**.
 
-También podemos solicitar ayuda sobre una operación específica:
+La metáfora es bastante literal: del mismo modo que un latido permite saber que un organismo continúa funcionando, estos mensajes permiten al sistema conocer el estado de los nodos.
 
-```bash
-hdfs dfs -help ls
-```
+Si un DataNode deja de comunicarse durante determinado tiempo, el sistema puede considerarlo no disponible y utilizar las réplicas existentes.
 
-o:
-
-```bash
-hdfs dfs -help put
-```
-
-Esta práctica es importante: en un entorno real no es necesario recordar cada parámetro de memoria. Es más importante **comprender qué necesitamos hacer y saber consultar la sintaxis correspondiente**.
+Además, los DataNodes proporcionan información acerca de los bloques que mantienen almacenados.
 
 ---
 
-# 4. Listar archivos y directorios: `-ls`
+# 12. Llevar el procesamiento hacia los datos
 
-Uno de los primeros comandos que utilizaremos será:
+Las arquitecturas Big Data introducen otra idea interesante.
 
-```bash
-hdfs dfs -ls /
-```
+Imaginemos que tenemos terabytes de información almacenados en un clúster.
 
-`-ls` permite listar el contenido de un directorio en HDFS.
+Una alternativa sería mover continuamente esos enormes volúmenes hacia una máquina que realizará el procesamiento.
 
-Por ejemplo:
+Pero mover grandes cantidades de información a través de una red puede ser costoso.
 
-```bash
-hdfs dfs -ls /datos
-```
+Por eso aparece un principio importante en Hadoop:
 
-muestra los archivos y subdirectorios existentes dentro de `/datos`.
+> **Cuando es posible, resulta preferible llevar el procesamiento hacia donde están los datos en lugar de mover grandes cantidades de datos hacia el procesamiento.**
 
-También podemos utilizar la opción recursiva:
+Esto ayuda a comprender posteriormente por qué almacenamiento distribuido y procesamiento distribuido están tan estrechamente relacionados dentro de Hadoop.
 
-```bash
-hdfs dfs -ls -R /datos
-```
-
-De esta manera se muestra el contenido del directorio y de sus subdirectorios.
-
-### ¿Cuándo utilizaremos `-ls`?
-
-Constantemente.
-
-Después de crear un directorio:
-
-```bash
-hdfs dfs -ls /
-```
-
-Después de cargar un archivo:
-
-```bash
-hdfs dfs -ls /datos
-```
-
-Después de moverlo:
-
-```bash
-hdfs dfs -ls /destino
-```
-
-`-ls` será uno de nuestros principales mecanismos de **verificación**.
+HDFS proporciona el almacenamiento distribuido; tecnologías de procesamiento pueden aprovechar esa distribución.
 
 ---
 
-# 5. Crear directorios: `-mkdir`
+# 13. HDFS no reemplaza necesariamente a una base de datos
 
-Para crear un directorio en HDFS utilizamos:
+Otro error frecuente sería concluir:
 
-```bash
-hdfs dfs -mkdir /datos
-```
+> "Entonces HDFS es una base de datos mejor."
 
-Ahora podemos comprobar su existencia:
+No.
 
-```bash
-hdfs dfs -ls /
-```
+HDFS es fundamentalmente un **sistema de archivos distribuido**.
 
-También podemos crear una estructura completa utilizando `-p`:
+Una base de datos relacional y HDFS responden a necesidades diferentes.
 
-```bash
-hdfs dfs -mkdir -p /curso/bigdata/hdfs
-```
+Una base de datos tradicional resulta especialmente apropiada para muchas operaciones transaccionales, registros estructurados y consultas que requieren actualizaciones frecuentes.
 
-La opción `-p` permite crear los directorios intermedios necesarios.
+HDFS fue diseñado pensando principalmente en **grandes conjuntos de datos, almacenamiento distribuido y procesamiento de grandes volúmenes de información**.
 
-Por ejemplo, aunque `/curso` y `/curso/bigdata` todavía no existan:
+Por eso la pregunta correcta no es:
 
-```bash
-hdfs dfs -mkdir -p /curso/bigdata/hdfs
-```
+> "¿Cuál es mejor?"
 
-creará toda la estructura.
+sino:
+
+> **"¿Qué tecnología responde mejor al problema que necesitamos resolver?"**
+
+Esta idea conecta directamente con la Semana 1: **no todos los problemas necesitan Big Data**.
 
 ---
 
-# 6. Preparar un archivo en Linux
+# 14. ¿Qué ganamos con HDFS?
 
-Antes de enviar información hacia HDFS necesitamos disponer de algún archivo local.
+Podemos resumir sus principales ventajas conceptuales en cuatro ideas.
 
-Podemos crear uno sencillo desde Linux:
+### Escalabilidad
 
-```bash
-echo "Primera práctica con HDFS" > ejemplo.txt
-```
+Si necesitamos mayor capacidad, podemos incorporar nuevos nodos al clúster.
 
-Comprobamos:
+Esto materializa el concepto de **scale-out** estudiado durante la primera semana.
 
-```bash
-ls
-```
+### Distribución
 
-y observamos su contenido:
+Los archivos pueden dividirse en bloques almacenados en diferentes nodos.
 
-```bash
-cat ejemplo.txt
-```
+### Tolerancia a fallos
 
-Hasta este momento:
+La replicación permite mantener disponibles los datos incluso cuando determinados nodos presentan problemas.
 
-```text
-ejemplo.txt
-     ↓
-Sistema de archivos LOCAL
-```
+### Trabajo con grandes volúmenes
 
-El archivo **todavía no está almacenado en HDFS**.
+La arquitectura está pensada para almacenar y facilitar el procesamiento de grandes conjuntos de información.
 
 ---
 
-# 7. Cargar archivos hacia HDFS: `-put`
+# 15. Una situación para discutir antes de comenzar la práctica
 
-Para enviar un archivo desde el sistema local hacia HDFS utilizamos:
+Supongamos que una organización posee un archivo de varios terabytes con registros históricos.
 
-```bash
-hdfs dfs -put ejemplo.txt /datos/
-```
+Tiene dos alternativas:
 
-Conceptualmente:
+**Alternativa A:** comprar un servidor cada vez más potente y almacenar todo allí.
 
-```text
-Sistema local                         HDFS
+**Alternativa B:** distribuir la información entre múltiples máquinas utilizando HDFS.
 
-ejemplo.txt   ───────────────────→   /datos/ejemplo.txt
-                       -put
-```
+No deberíamos concluir automáticamente que B siempre es mejor.
 
-Ahora verificamos:
+La decisión depende del problema.
 
-```bash
-hdfs dfs -ls /datos
-```
+Pero si el volumen continúa creciendo, necesitamos escalabilidad horizontal y queremos diseñar considerando fallos de hardware, HDFS comienza a adquirir sentido.
 
-Deberíamos encontrar `ejemplo.txt`.
+Aquí se conectan las cuatro primeras semanas:
 
-Este comando representa una de las operaciones fundamentales que realizaremos:
-
-> **Mover datos desde nuestro entorno local hacia el almacenamiento distribuido de Hadoop.**
-
-Es importante observar que `-put` no significa simplemente cambiar de directorio. Estamos transfiriendo información **entre dos sistemas de archivos distintos**.
+**crecimiento de datos → límites del scale-up → scale-out → Hadoop → HDFS.**
 
 ---
 
-# 8. `-copyFromLocal`
+# 16. El modelo mental que debemos conservar
 
-HDFS también proporciona:
+Antes de ejecutar cualquier comando, el estudiante debería ser capaz de explicar esta secuencia:
 
-```bash
-hdfs dfs -copyFromLocal ejemplo.txt /datos/
-```
+<p align="center">
+  <img
+    src="./images/semana_04/IMG_02.png"
+    alt="Portada del libro Fundamentos de Big Data"
+    width="700">
+</p>
 
-Su propósito es copiar un archivo desde el sistema de archivos local hacia HDFS.
+Si comprendemos esto, los comandos que utilizaremos posteriormente dejan de ser instrucciones aisladas.
 
-Para nuestros primeros ejercicios, podemos entender:
-
-```bash
-hdfs dfs -put
-```
-
-y:
-
-```bash
-hdfs dfs -copyFromLocal
-```
-
-como operaciones equivalentes para cargar archivos locales hacia HDFS.
-
-Usaremos principalmente `-put` por su sintaxis más breve.
+Cuando ejecutemos una operación para copiar un archivo hacia HDFS, conceptualmente estaremos solicitando al sistema que **incorpore ese archivo al sistema distribuido**, donde podrá dividirse en bloques, almacenarse en DataNodes y gestionarse mediante los metadatos correspondientes.
 
 ---
 
-# 9. Visualizar un archivo: `-cat`
-
-Una vez que el archivo se encuentra en HDFS podemos consultar su contenido:
-
-```bash
-hdfs dfs -cat /datos/ejemplo.txt
-```
-
-Esto muestra el contenido en la terminal.
-
-Es importante volver a observar la diferencia:
-
-```bash
-cat ejemplo.txt
-```
-
-lee el archivo **local**.
-
-Mientras que:
-
-```bash
-hdfs dfs -cat /datos/ejemplo.txt
-```
-
-lee el archivo almacenado en **HDFS**.
+# Si guardamos un archivo en HDFS y posteriormente desconectamos uno de los nodos que contiene parte de ese archivo, ¿deberíamos perder el archivo? ¿Por qué?
 
 ---
-
-# 10. Visualizar el inicio de un archivo: `-head`
-
-Cuando trabajamos con archivos grandes puede no ser conveniente mostrar todo su contenido.
-
-Podemos consultar solamente el comienzo:
-
-```bash
-hdfs dfs -head /datos/ejemplo.txt
-```
-
-Esto resulta especialmente útil cuando queremos comprobar rápidamente el contenido o estructura de un archivo antes de procesarlo.
-
-Por ejemplo, frente a un archivo de datos podemos utilizar:
-
-```bash
-hdfs dfs -head /datos/ventas.csv
-```
-
-para realizar una primera inspección.
-
----
-
-# 11. Visualizar el final de un archivo: `-tail`
-
-También podemos observar la parte final:
-
-```bash
-hdfs dfs -tail /datos/ejemplo.txt
-```
-
-Esto puede resultar útil para inspeccionar archivos extensos, registros o datos que se van incorporando secuencialmente.
-
----
-
-# 12. Descargar archivos desde HDFS: `-get`
-
-Si `-put` permite realizar:
-
-```text
-LOCAL → HDFS
-```
-
-`-get` realiza la operación contraria:
-
-```text
-HDFS → LOCAL
-```
-
-Por ejemplo:
-
-```bash
-hdfs dfs -get /datos/ejemplo.txt ejemplo_descargado.txt
-```
-
-Ahora:
-
-```bash
-ls
-```
-
-permitirá comprobar que existe:
-
-```text
-ejemplo_descargado.txt
-```
-
-en el sistema local.
-
-Podemos verificar su contenido:
-
-```bash
-cat ejemplo_descargado.txt
-```
-
----
-
-# 13. `-copyToLocal`
-
-Existe también:
-
-```bash
-hdfs dfs -copyToLocal /datos/ejemplo.txt ejemplo2.txt
-```
-
-Conceptualmente cumple una función equivalente a `-get`: copiar información desde HDFS hacia el sistema de archivos local.
-
-Por tanto, podemos recordar:
-
-```text
-LOCAL → HDFS       -put / -copyFromLocal
-
-HDFS → LOCAL       -get / -copyToLocal
-```
-
----
-
-# 14. Copiar archivos dentro de HDFS: `-cp`
-
-Hasta ahora hemos transferido archivos entre Linux y HDFS.
-
-Pero también podemos realizar operaciones **dentro de HDFS**.
-
-Primero creamos otro directorio:
-
-```bash
-hdfs dfs -mkdir /respaldo
-```
-
-Después copiamos:
-
-```bash
-hdfs dfs -cp /datos/ejemplo.txt /respaldo/
-```
-
-Comprobamos:
-
-```bash
-hdfs dfs -ls /respaldo
-```
-
-Ahora existen dos archivos dentro de HDFS:
-
-```text
-/datos/ejemplo.txt
-
-/respaldo/ejemplo.txt
-```
-
-El original permanece en `/datos`.
-
----
-
-# 15. Mover o renombrar archivos: `-mv`
-
-Podemos mover un archivo:
-
-```bash
-hdfs dfs -mv /datos/ejemplo.txt /respaldo/
-```
-
-También podemos utilizar `-mv` para cambiar su nombre:
-
-```bash
-hdfs dfs -mv /respaldo/ejemplo.txt /respaldo/ejemplo_hdfs.txt
-```
-
-Comprobamos:
-
-```bash
-hdfs dfs -ls /respaldo
-```
-
-La diferencia fundamental entre copiar y mover es:
-
-```text
--cp → conserva el original.
-
--mv → cambia la ubicación o el nombre del elemento.
-```
-
----
-
-# 16. Eliminar archivos: `-rm`
-
-Para eliminar un archivo:
-
-```bash
-hdfs dfs -rm /respaldo/ejemplo_hdfs.txt
-```
-
-Siempre es conveniente verificar posteriormente:
-
-```bash
-hdfs dfs -ls /respaldo
-```
-
-También existe eliminación recursiva:
-
-```bash
-hdfs dfs -rm -r /directorio
-```
-
-Esta operación debe utilizarse con precaución porque puede eliminar un directorio junto con todo su contenido.
-
----
-
-# 17. Eliminar directorios vacíos: `-rmdir`
-
-Si tenemos un directorio vacío:
-
-```bash
-hdfs dfs -rmdir /respaldo
-```
-
-podemos eliminarlo con `-rmdir`.
-
-Si contiene archivos, el comando no debería eliminarlo directamente.
-
-Esto introduce una diferencia útil:
-
-```text
--rm       → archivos
-
--rmdir    → directorios vacíos
-
--rm -r    → directorios y su contenido
-```
-
----
-
-# 18. Consultar el espacio utilizado: `-du`
-
-Podemos conocer cuánto espacio ocupan archivos y directorios:
-
-```bash
-hdfs dfs -du /datos
-```
-
-Para obtener una salida más fácil de leer:
-
-```bash
-hdfs dfs -du -h /datos
-```
-
-La opción `-h` presenta los tamaños utilizando unidades más comprensibles, como KB, MB o GB.
-
-Este comando comienza a ser especialmente interesante cuando dejamos de trabajar con pequeños archivos de demostración y utilizamos conjuntos de datos mayores.
-
----
-
-# 19. Consultar capacidad disponible: `-df`
-
-Para consultar información sobre la capacidad del sistema:
-
-```bash
-hdfs dfs -df
-```
-
-También podemos utilizar:
-
-```bash
-hdfs dfs -df -h
-```
-
-La información permite observar aspectos relacionados con:
-
-* capacidad total;
-* espacio utilizado;
-* espacio disponible.
-
-Esto nos conecta nuevamente con uno de los problemas fundamentales estudiados en las primeras semanas: **la capacidad de almacenamiento**.
-
----
-
-# 20. Contar directorios, archivos y tamaño: `-count`
-
-Podemos obtener un resumen de un directorio mediante:
-
-```bash
-hdfs dfs -count /datos
-```
-
-Este comando permite conocer información como la cantidad de directorios, archivos y espacio asociado a una ruta.
-
-Para una salida más legible podemos consultar la ayuda correspondiente:
-
-```bash
-hdfs dfs -help count
-```
-
-y revisar las opciones disponibles en nuestra instalación.
-
----
-
-# 21. Consultar el factor de replicación: `-stat`
-
-Durante la parte teórica vimos que HDFS puede mantener varias copias de los bloques.
-
-Podemos consultar información específica de un archivo mediante `-stat`.
-
-Por ejemplo:
-
-```bash
-hdfs dfs -stat %r /datos/ventas.csv
-```
-
-`%r` permite consultar el **factor de replicación** asociado al archivo.
-
-Si obtenemos:
-
-```text
-3
-```
-
-significa que el factor de replicación configurado para ese archivo es 3.
-
-Esto permite conectar directamente un comando con uno de los conceptos estudiados:
-
-```text
-Teoría                         Práctica
-------------------------------------------------
-Replicación          →         hdfs dfs -stat %r
-```
-
----
-
-# 22. Modificar el factor de replicación: `-setrep`
-
-También podemos solicitar un determinado factor de replicación:
-
-```bash
-hdfs dfs -setrep 2 /datos/ventas.csv
-```
-
-Si queremos esperar hasta que el cambio alcance el estado solicitado:
-
-```bash
-hdfs dfs -setrep -w 2 /datos/ventas.csv
-```
-
-La opción `-w` indica que el comando espere a que la operación se complete.
-
-Este comando es especialmente interesante porque permite observar que la replicación estudiada en la teoría **es una característica administrable del sistema**.
-
-> Importante: el número efectivo de réplicas posibles depende de la configuración y cantidad de DataNodes disponibles en el clúster.
-
----
-
-# 23. Consultar información de bloques
-
-Los comandos `hdfs dfs` están orientados principalmente a operaciones sobre archivos y directorios.
-
-Para inspeccionar información más relacionada con la estructura interna de HDFS podemos utilizar otras herramientas de Hadoop.
-
-Por ejemplo:
-
-```bash
-hdfs fsck /datos/ventas.csv -files -blocks
-```
-
-Esto permite consultar información sobre los bloques asociados al archivo.
-
-Dependiendo de la configuración del entorno, podemos ampliar la consulta:
-
-```bash
-hdfs fsck /datos/ventas.csv -files -blocks -locations
-```
-
-Esto permite relacionar la teoría con la infraestructura:
-
-```text
-Archivo
-   ↓
-Bloques
-   ↓
-Ubicación en los nodos
-```
-
-No necesitamos memorizar toda la salida de `fsck`. Nuestro objetivo inicial será **reconocer que el archivo que vemos como una unidad lógica puede estar compuesto internamente por bloques administrados por HDFS**.
-
----
-
-# 24. Permisos: `-chmod`
-
-Al igual que otros sistemas de archivos, HDFS dispone de permisos.
-
-Podemos modificarlos mediante:
-
-```bash
-hdfs dfs -chmod 755 /datos
-```
-
-También podemos utilizar notación simbólica:
-
-```bash
-hdfs dfs -chmod u+rwx /datos
-```
-
-En esta etapa del curso no necesitamos profundizar todavía en administración de seguridad. Lo importante es reconocer que **los archivos y directorios de HDFS poseen permisos que pueden condicionar las operaciones que los usuarios pueden realizar**.
-
----
-
-# 25. Propietario y grupo: `-chown`
-
-Podemos modificar el propietario o grupo de un elemento mediante:
-
-```bash
-hdfs dfs -chown usuario:grupo /datos
-```
-
-Este tipo de operación normalmente requiere los permisos correspondientes.
-
-Nuevamente, nuestro objetivo inicial es reconocer su existencia más que profundizar en administración de usuarios.
-
----
-
-# 26. Un flujo completo de trabajo
-
-Podemos reunir los comandos fundamentales en una secuencia.
-
-### Paso 1 — Crear un archivo local
-
-```bash
-echo "id,nombre,valor" > datos.csv
-echo "1,Ana,150" >> datos.csv
-echo "2,Pedro,230" >> datos.csv
-echo "3,Carolina,180" >> datos.csv
-```
-
-Comprobamos:
-
-```bash
-cat datos.csv
-```
-
-### Paso 2 — Crear un directorio en HDFS
-
-```bash
-hdfs dfs -mkdir -p /curso/datos
-```
-
-### Paso 3 — Cargar el archivo
-
-```bash
-hdfs dfs -put datos.csv /curso/datos/
-```
-
-### Paso 4 — Verificar
-
-```bash
-hdfs dfs -ls /curso/datos
-```
-
-### Paso 5 — Consultar el contenido
-
-```bash
-hdfs dfs -cat /curso/datos/datos.csv
-```
-
-### Paso 6 — Consultar espacio
-
-```bash
-hdfs dfs -du -h /curso/datos
-```
-
-### Paso 7 — Consultar replicación
-
-```bash
-hdfs dfs -stat %r /curso/datos/datos.csv
-```
-
-### Paso 8 — Consultar bloques
-
-```bash
-hdfs fsck /curso/datos/datos.csv -files -blocks -locations
-```
-
-### Paso 9 — Descargar nuevamente el archivo
-
-```bash
-hdfs dfs -get /curso/datos/datos.csv datos_recuperados.csv
-```
-
-### Paso 10 — Verificar localmente
-
-```bash
-cat datos_recuperados.csv
-```
-
-Este flujo representa buena parte del ciclo básico que utilizaremos durante nuestras primeras prácticas:
-
-```text
-CREAR DATOS LOCALMENTE
-          ↓
-CREAR ESTRUCTURA HDFS
-          ↓
-CARGAR
-          ↓
-VERIFICAR
-          ↓
-CONSULTAR
-          ↓
-INSPECCIONAR
-          ↓
-RECUPERAR
-```
-
----
-
-# 27. Errores frecuentes
-
-## Error 1: confundir Linux con HDFS
-
-```bash
-ls /datos
-```
-
-no es equivalente a:
-
-```bash
-hdfs dfs -ls /datos
-```
-
-El primero consulta el sistema local; el segundo consulta HDFS.
-
----
-
-## Error 2: cargar dos veces el mismo archivo
-
-Si ejecutamos:
-
-```bash
-hdfs dfs -put datos.csv /curso/datos/
-```
-
-y el archivo ya existe en el destino, HDFS puede rechazar la operación.
-
-Una posibilidad es eliminar previamente el archivo:
-
-```bash
-hdfs dfs -rm /curso/datos/datos.csv
-```
-
-y volver a cargarlo.
-
-También existen opciones para sobrescritura en determinados comandos; conviene consultar:
-
-```bash
-hdfs dfs -help put
-```
-
-antes de utilizarlas.
-
----
-
-## Error 3: utilizar una ruta que no existe
-
-Antes de cargar:
-
-```bash
-hdfs dfs -put datos.csv /curso/datos/
-```
-
-debemos comprobar que el directorio exista:
-
-```bash
-hdfs dfs -ls /curso
-```
-
-Si no existe:
-
-```bash
-hdfs dfs -mkdir -p /curso/datos
-```
-
----
-
-## Error 4: eliminar recursivamente sin revisar
-
-El comando:
-
-```bash
-hdfs dfs -rm -r /curso
-```
-
-puede eliminar todo el contenido existente bajo esa ruta.
-
-Antes de utilizar una eliminación recursiva es recomendable comprobar:
-
-```bash
-hdfs dfs -ls -R /curso
-```
-
----
-
-# 28. Una estrategia para trabajar con HDFS
-
-Durante los ejercicios utilizaremos repetidamente una secuencia sencilla:
-
-> **Ejecutar → verificar → interpretar.**
-
-Por ejemplo:
-
-```bash
-hdfs dfs -mkdir /datos
-```
-
-No deberíamos continuar inmediatamente.
-
-Primero:
-
-```bash
-hdfs dfs -ls /
-```
-
-y comprobamos qué ocurrió.
-
-Después:
-
-```bash
-hdfs dfs -put ventas.csv /datos/
-```
-
-Verificamos:
-
-```bash
-hdfs dfs -ls /datos
-```
-
-Y posteriormente interpretamos:
-
-**¿Dónde estaba inicialmente el archivo? ¿Dónde está ahora? ¿Qué operación realizó HDFS?**
-
-El objetivo no es ejecutar veinte comandos rápidamente. El objetivo es **comprender el efecto de cada operación sobre el sistema de archivos distribuido**.
-
----
-
-# 29. Tabla rápida de comandos HDFS
-
-| Objetivo                        | Comando                                             |
-| ------------------------------- | --------------------------------------------------- |
-| Consultar ayuda                 | `hdfs dfs -help`                                    |
-| Listar archivos                 | `hdfs dfs -ls /ruta`                                |
-| Listar recursivamente           | `hdfs dfs -ls -R /ruta`                             |
-| Crear directorio                | `hdfs dfs -mkdir /ruta`                             |
-| Crear estructura de directorios | `hdfs dfs -mkdir -p /ruta`                          |
-| Subir archivo                   | `hdfs dfs -put archivo /ruta/`                      |
-| Subir desde local               | `hdfs dfs -copyFromLocal archivo /ruta/`            |
-| Mostrar contenido               | `hdfs dfs -cat /ruta/archivo`                       |
-| Mostrar inicio                  | `hdfs dfs -head /ruta/archivo`                      |
-| Mostrar final                   | `hdfs dfs -tail /ruta/archivo`                      |
-| Descargar archivo               | `hdfs dfs -get /ruta/archivo .`                     |
-| Descargar a local               | `hdfs dfs -copyToLocal /ruta/archivo .`             |
-| Copiar en HDFS                  | `hdfs dfs -cp origen destino`                       |
-| Mover/renombrar                 | `hdfs dfs -mv origen destino`                       |
-| Eliminar archivo                | `hdfs dfs -rm /ruta/archivo`                        |
-| Eliminar directorio vacío       | `hdfs dfs -rmdir /ruta`                             |
-| Eliminar recursivamente         | `hdfs dfs -rm -r /ruta`                             |
-| Consultar espacio utilizado     | `hdfs dfs -du -h /ruta`                             |
-| Consultar capacidad             | `hdfs dfs -df -h`                                   |
-| Contar elementos                | `hdfs dfs -count /ruta`                             |
-| Consultar replicación           | `hdfs dfs -stat %r /ruta/archivo`                   |
-| Modificar replicación           | `hdfs dfs -setrep -w N /ruta/archivo`               |
-| Consultar bloques               | `hdfs fsck /ruta/archivo -files -blocks -locations` |
-| Modificar permisos              | `hdfs dfs -chmod permisos /ruta`                    |
-| Cambiar propietario             | `hdfs dfs -chown usuario:grupo /ruta`               |
-
----
-
-
 
