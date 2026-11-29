@@ -1,0 +1,7 @@
+
+# --- examen Big Data ---
+output/
+credenciales/
+*.pem
+.env
+.venv/
