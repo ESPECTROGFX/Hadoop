@@ -1,536 +1,120 @@
-# Hadoop / Docker Compose by @juliopez
+# Pipeline Big Data en Tiempo Casi Real: Hacker News (Kafka + Spark + Looker Studio)
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18968437.svg)](https://doi.org/10.5281/zenodo.18968437)
+Prototipo de ingeniería de datos en tiempo casi real desarrollado para el **Examen Final de Big Data (UDLA)** sobre **AWS EC2** y **Docker**, a partir de un fork del repositorio oficial `juliopez/Hadoop`.
 
-![License](https://img.shields.io/badge/license-GPL--2.0-blue)
-![Status](https://img.shields.io/badge/status-active-green)
+El sistema extrae historias destacadas desde la **API pública de Hacker News**, las ingesta mediante **Apache Kafka**, las procesa en **Apache Spark** (Structured Streaming y Batch) para calcular dos indicadores analíticos, persiste los resultados en formato **JSON** en volúmenes locales/Docker y publica los indicadores hacia **Google Sheets** y **Google Looker Studio**.
 
-Infraestructura educativa para experimentación con **Big Data** basada
-en Docker Compose.
+---
 
-Este repositorio proporciona un entorno reproducible que integra
-**Hadoop/HDFS, Spark, Hive, Hue, Zeppelin, Kafka, ZooKeeper, NiFi y
-StreamSets**, orientado al aprendizaje, laboratorios y demostraciones
-técnicas.
+## Integrantes y Entregables Públicos
 
-> **Versión 2.0.0 (2026):** incorpora persistencia explícita para los
-> componentes que almacenan estado y una configuración actualizada de
-> Apache NiFi 2.12.0.
+* **Integrantes:**
+  * `[Kevin Narro]`
+  * `[Benjamin Recabal]`
+  * `[Nombre Integrante 3 (si aplica)]`* **Dashboard Público (Google Looker Studio):** `[PEGA AQUÍ EL ENLACE PÚBLICO DE LOOKER STUDIO]`
+* **Informe Técnico (PDF):** [`docs/informe_tecnico.pdf`](docs/informe_tecnico.pdf)
 
-📺 **Video de instalación y configuración:**\
-https://youtu.be/qjjBWUUJq3s
+---
 
-⭐ Si este repositorio te resulta útil para estudiar o practicar,
-considera darle una estrella.
+## Arquitectura del Flujo de Datos
 
-------------------------------------------------------------------------
+```text
+API Hacker News (topstories.json + item/{id}.json)
+        │
+        ▼
+Productor Kafka (proyecto/productor/productor.py) ──► Tópico: hn_top_stories
+        │
+        ▼
+Spark Structured Streaming (proyecto/spark/captura_streaming.py)
+        │  └── Micro-lotes (30s) + Checkpoint ──► /opt/output/eventos
+        ▼
+Spark Batch Indicadores (proyecto/spark/indicadores_batch.py)
+        │  └── Persistencia JSON ──► /opt/output/indicadores/<tabla>/part-*.json
+        ▼
+Publicación Automatizada (proyecto/publicacion/push_to_sheets.py)
+        │
+        ▼
+Google Sheets (HN_Kafka_Spark) ──► Google Looker Studio (Visualización)
 
-## Principales mejoras de la versión 2.0.0
 
-La versión 2.0.0 mantiene la arquitectura docente original, pero corrige un
-problema importante: en la versión anterior parte de la información
-podía quedar almacenada únicamente dentro del filesystem de los
-contenedores.
+Estructura del Repositorio
+├── docker-compose.yml                  # Servicios Docker (Kafka, Zookeeper, Spark Master/Worker, Hadoop/Hive)
+├── proyecto/
+│   ├── productor/
+│   │   └── productor.py                # Consulta API Hacker News en paralelo y publica en Kafka
+│   ├── spark/
+│   │   ├── captura_streaming.py        # Consume tópico hn_top_stories y guarda micro-lotes en /opt/output/eventos
+│   │   └── indicadores_batch.py        # Limpia, deduplica y calcula los indicadores en formato JSON
+│   └── publicacion/
+│       ├── push_to_sheets.py           # Lee los JSON de indicadores y actualiza pestañas en Google Sheets
+│       ├── validar_sheets.py           # Verifica consistencia entre los JSON de Spark y Google Sheets
+│       └── actualizar.sh               # Orquesta cálculo batch en Spark y publicación periódica a Sheets
+├── ejemplos/                           # Muestras representativas de los JSON generados
+├── docs/                               # Informe técnico en PDF (máx. 8 páginas)
+└── .gitignore                          # Excluye credenciales/sa.json, output/, claves .pem y entornos virtuales
 
-La nueva configuración incorpora almacenamiento persistente para los
-componentes que lo requieren, entre ellos:
+Indicadores Calculados en Spark
+Todos los indicadores y métricas de respaldo se calculan exclusivamente en Apache Spark (proyecto/spark/indicadores_batch.py) y se persisten como JSON en /opt/output/indicadores/ (mapeado al volumen ./output/indicadores/ del host EC2):
 
--   **HDFS:** persistencia de NameNode y DataNode.
--   **Hive:** persistencia del Hive Metastore mediante PostgreSQL.
--   **NiFi:** persistencia de configuración, estado y repositorios.
--   **Kafka y ZooKeeper:** persistencia de sus datos.
--   **Zeppelin:** persistencia de notebooks.
--   **StreamSets:** persistencia de datos.
--   **MySQL:** persistencia de la base de datos utilizada por el
-    entorno.
+Indicador 1 — Velocidad de puntos (ind1_velocidad):
 
-Esto permite detener y recrear los contenedores mediante Docker Compose
-sin perder los datos persistentes, siempre que **no se eliminen
-expresamente los volúmenes**.
+Objetivo: Medir la rapidez con la que una historia gana puntaje (puntos_por_hora) a lo largo de sucesivos ciclos de captura.
 
-> `docker compose down` elimina los contenedores y la red, pero conserva
-> los volúmenes.\
-> **No utilice `docker compose down -v` si desea conservar los datos.**
+Cálculo: (score_final - score_inicial) / horas_observada (redondeado a 2 decimales), considerando historias válidas con al menos 2 observaciones y un tiempo mínimo observado de 0.25 horas (15 minutos).
 
-------------------------------------------------------------------------
+Campos principales: id, title, by, dominio, rank_actual, score_inicial, score_final, puntos_ganados, comentarios, observaciones, horas_observada, puntos_por_hora, publicada_local, ultima_obs_local, enlace_hn.
 
-## Requisitos
+Indicador 2 — Impacto por dominio (ind2_dominios):
 
-Antes de comenzar debe disponer de:
+Objetivo: Identificar qué dominios concentran mayor volumen de historias destacadas y mayor interacción de la comunidad.
 
--   Docker Engine.
--   Docker Compose v2.
--   Git, si desea clonar el repositorio.
--   Puertos necesarios disponibles en el equipo o instancia.
--   En AWS EC2, reglas del Security Group habilitadas únicamente para
-    los servicios que necesite exponer.
+Cálculo: Agrupación por dominio sobre la última observación válida de cada historia, calculando conteo de historias, promedios y totales de puntaje y comentarios, mejor_rank y comentarios_por_punto (comentarios_totales / puntos_totales).
 
-------------------------------------------------------------------------
+Campos principales: dominio, historias, puntos_promedio, comentarios_promedio, puntos_totales, comentarios_totales, mejor_rank, comentarios_por_punto.
 
-## Archivos principales
+Tablas complementarias de trazabilidad y calidad:
 
-La infraestructura actual utiliza:
+serie_ciclos: Evolución por ciclo de captura (historias_en_top, puntos_promedio_top, comentarios_totales_top).
 
-``` text
-docker-compose.yml
-hadoop-hive.env
-```
+calidad: Métricas de auditoría de limpieza (registros leídos, descartados por deleted/dead o nulos, registros válidos y ciclos procesados).
 
-El archivo `.env` concentra los parámetros que pueden variar entre
-instalaciones.
+Persistencia de Resultados JSON
+Ubicación en contenedor (spark-master): /opt/output/eventos/ (eventos crudos en streaming) y /opt/output/indicadores/<nombre>/part-*.json (indicadores consolidados).
 
-Para Apache NiFi, revise especialmente:
+Ubicación persistente en host EC2: ./output/indicadores/ (montado mediante volumen Docker ./output:/opt/output), lo que garantiza que los archivos JSON permanezcan disponibles y recuperables incluso tras detener los procesos o contenedores.
 
-``` text
-NIFI_PROXY_HOST=REEMPLAZAR_POR_IP_PUBLICA_EC2:9999
-NIFI_USERNAME=admin
-NIFI_PASSWORD=NifiLab2026!Secure
-```
+Muestras en el repositorio: Se incluyen archivos JSON de referencia en la carpeta ejemplos/.
 
-Para una instalación exclusivamente local puede utilizar:
+Guía de Reproducción
+1. Requisitos previos
+Instancia AWS EC2 con Docker y Docker Compose instalados.
 
-``` text
-NIFI_PROXY_HOST=localhost:9999
-```
+Entorno virtual Python (.venv) con dependencias (kafka-python, requests, gspread, google-auth).
 
-En AWS EC2 reemplace el valor por la **IP pública o DNS público de la
-instancia**, seguido de `:9999`.
+Archivo de credenciales de cuenta de servicio ubicado localmente en credenciales/sa.json (excluido del repositorio mediante .gitignore) con permisos de edición sobre la planilla de Google Sheets (SHEET_ID).
 
-------------------------------------------------------------------------
-
-## Puesta en marcha
-
-Clone o descargue este repositorio y sitúese en el directorio que
-contiene los archivos de la infraestructura.
-
-Levante el entorno con:
-
-``` bash
-sudo docker compose \
-  -f docker-compose.yml \
-  --env-file hadoop-hive.env \
-  up -d
-```
-
-Compruebe los servicios:
-
-``` bash
-sudo docker ps \
-  --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
-```
-
-Los contenedores `namenode` y `datanode` deberían terminar mostrando
-estado `healthy`.
-
-------------------------------------------------------------------------
-
-## Detener y volver a iniciar la infraestructura
-
-Para detener y eliminar los contenedores conservando los volúmenes:
-
-``` bash
-sudo docker compose \
-  -f docker-compose.yml \
-  --env-file hadoop-hive.env \
-  down
-```
-
-Para volver a crearlos:
-
-``` bash
-sudo docker compose \
-  -f docker-compose.yml \
-  --env-file hadoop-hive.env \
-  up -d
-```
-
-### Importante sobre persistencia
-
-Los datos persistentes están desacoplados del ciclo de vida de los
-contenedores mediante volúmenes Docker.
-
-Por ello:
-
-``` text
-docker compose down
-        ↓
-se eliminan los contenedores
-        ↓
-los volúmenes permanecen
-        ↓
+2. Levantar la infraestructura Docker
 docker compose up -d
-        ↓
-se recrean los contenedores
-        ↓
-los datos vuelven a estar disponibles
-```
-
-Esto no significa que los datos sean independientes del equipo
-anfitrión. Si se elimina la máquina, la instancia EC2 o el
-almacenamiento físico que contiene los volúmenes Docker, los datos
-también pueden desaparecer.
-
-------------------------------------------------------------------------
-
-## Interfaces web
-
-En un navegador utilice `localhost` para una instalación local o la
-IP/DNS de la instancia cuando trabaje en AWS.
-
-  |Servicio                    |  Puerto | Ejemplo local|
-  |----------------------------|---------|--------------------------------|
-  |Hadoop NameNode             |   50070 |`http://localhost:50070`|
-  |Spark Master                |    8080 |`http://localhost:8080`|
-  |Spark Worker                |    8081 |`http://localhost:8081`|
-  |Hue                         |    8888 |`http://localhost:8888`|
-  |Apache NiFi                 |    9999 |`https://localhost:9999/nifi/`|
-  |Kafka UI/servicio expuesto  |    3030 |`http://localhost:3030`|
-  |StreamSets                  |   18630 |`http://localhost:18630`|
-  |Zeppelin                    |   19090 |`http://localhost:19090`|
-
-### Credenciales de laboratorio
-
-Las credenciales incluidas en este repositorio son **valores predeterminados intencionales para fines docentes**. No deben reutilizarse para proteger servicios reales ni despliegues expuestos a Internet. En entornos externos al laboratorio, reemplácelas mediante variables de entorno antes de iniciar los contenedores.
-
-**NiFi**
-
-``` text
-Usuario: admin
-Contraseña: NifiLab2026!Secure
-```
-
-Las credenciales pueden modificarse en `hadoop-hive.env`.
-
-**Hue**
-
-En el primer acceso puede solicitar la creación de una cuenta. Para el
-laboratorio puede utilizar `admin`.
-
-**StreamSets**
-
-``` text
-Usuario: admin
-Contraseña: admin
-```
-
-------------------------------------------------------------------------
-
-## Apache NiFi 2.12.0
-
-Esta versión utiliza HTTPS. Docker publica el puerto `9999` del host
-hacia el puerto HTTPS `8443` del contenedor.
-
-La configuración utiliza:
-
-``` text
-NIFI_WEB_HTTPS_HOST=0.0.0.0
-NIFI_WEB_PROXY_HOST=${NIFI_PROXY_HOST}
-```
-
-Puede comprobar el acceso local mediante:
-
-``` bash
-curl -k -I https://localhost:9999/nifi/
-```
-
-Una configuración correcta debería responder con:
-
-``` text
-HTTP/2 200
-```
-
-El navegador puede advertir que el certificado no es de confianza debido
-al certificado autofirmado utilizado en el entorno de laboratorio.
-
-------------------------------------------------------------------------
-
-## Uso de HDFS
-
-Puede ejecutar comandos HDFS desde el NameNode:
-
-``` bash
-sudo docker exec -it namenode bash
-```
-
-Ejemplos:
-
-``` bash
-hdfs dfs -ls /
-hdfs dfs -mkdir -p /curso/datos
-hdfs dfs -ls /curso
-```
-
-Recuerde que el filesystem Linux del contenedor y HDFS son espacios
-diferentes:
-
-``` text
-ls /
-```
-
-consulta el filesystem Linux, mientras que:
-
-``` text
-hdfs dfs -ls /
-```
-
-consulta HDFS.
-
-------------------------------------------------------------------------
-
-## Uso de Hive
-
-Ingrese al contenedor:
-
-``` bash
-sudo docker exec -it hive-server bash
-```
-
-Luego:
-
-``` bash
-cd /opt/hive/bin
-./hive
-```
-
-Ejemplos:
-
-``` sql
-SHOW DATABASES;
-SHOW TABLES;
-```
-
-Hive utiliza HDFS para almacenar los datos y el **Hive Metastore** para
-conservar la definición de bases de datos, tablas, columnas, tipos y
-ubicaciones.
-
-En esta versión el Metastore utiliza PostgreSQL con almacenamiento
-persistente.
-
-------------------------------------------------------------------------
-
-## Uso de MySQL
-
-Ingrese al contenedor:
-
-``` bash
-sudo docker exec -it database bash
-```
-
-Luego:
-
-``` bash
-mysql -h localhost -u root -p
-```
-
-Contraseña:
-
-``` text
-secret
-```
-
-------------------------------------------------------------------------
-
-## Uso de Spark con Scala
-
-Ingrese al Spark Master:
-
-``` bash
-sudo docker exec -it spark-master bash
-```
-
-Luego:
-
-``` bash
-cd /spark/bin
-./spark-shell
-```
-
-------------------------------------------------------------------------
-
-## Uso de PySpark
-
-Ingrese al Spark Master:
-
-``` bash
-sudo docker exec -it spark-master bash
-```
-
-Luego:
-
-``` bash
-cd /spark/bin
-./pyspark
-```
-
-------------------------------------------------------------------------
-
-## Uso de Kafka
-
-Ingrese al contenedor:
-
-``` bash
-sudo docker exec -it kafka bash
-```
-
-Luego:
-
-``` bash
-cd /usr/local/bin
-```
-
-Ejemplos básicos del entorno:
-
-``` bash
-./kafka-topics --create --zookeeper zookeeper:2181 \
-  --replication-factor 1 --partitions 1 --topic EJEMPLO
-
-./kafka-topics --list --zookeeper zookeeper:2181
-
-./kafka-console-producer \
-  --broker-list localhost:9092 \
-  --topic EJEMPLO
-
-./kafka-console-consumer \
-  --bootstrap-server localhost:9092 \
-  --from-beginning \
-  --topic EJEMPLO
-```
-
-------------------------------------------------------------------------
-
-## Persistencia: comprobación rápida
-
-Puede crear un archivo de prueba en HDFS:
-
-``` bash
-sudo docker exec namenode \
-  hdfs dfs -mkdir -p /prueba_persistencia
-
-sudo docker exec namenode \
-  sh -c 'echo "Este archivo debe sobrevivir a la recreación de los contenedores" > /tmp/persistencia.txt'
-
-sudo docker exec namenode \
-  hdfs dfs -put /tmp/persistencia.txt /prueba_persistencia/
-```
-
-Compruébelo:
-
-``` bash
-sudo docker exec namenode \
-  hdfs dfs -cat /prueba_persistencia/persistencia.txt
-```
-
-Después de ejecutar `docker compose down` y posteriormente `up -d`, el
-archivo debería continuar disponible mientras los volúmenes persistentes
-se conserven.
-
-------------------------------------------------------------------------
-
-## Consideraciones para AWS EC2
-
-Al desplegar esta infraestructura en AWS:
-
-1.  Configure `NIFI_PROXY_HOST` con la IP pública o DNS de la instancia.
-2.  Habilite en el Security Group únicamente los puertos necesarios.
-3.  Evite exponer indiscriminadamente todos los servicios a Internet.
-4.  Recuerde que los volúmenes Docker siguen residiendo sobre el
-    almacenamiento de la instancia.
-5.  Detener/iniciar una instancia no equivale a terminarla y recrearla.
-
-La persistencia de Docker no sustituye una estrategia de respaldo.
-
-------------------------------------------------------------------------
-
-## Solución de problemas
-
-### Ver estado de los contenedores
-
-``` bash
-sudo docker ps -a
-```
-
-### Revisar logs
-
-Ejemplo para NiFi:
-
-``` bash
-sudo docker logs nifi --tail 50
-```
-
-Ejemplo para Hive:
-
-``` bash
-sudo docker logs hive-server --tail 50
-```
-
-### Ver volúmenes
-
-``` bash
-sudo docker volume ls
-```
-
-### Problemas con Hue
-
-Video de apoyo:
-
-https://youtu.be/Ck4sRPa0o24
-
-### Trabajo con Sqoop
-
-Material complementario:
-
-https://youtu.be/hLJFzOAbY8Q
-
-------------------------------------------------------------------------
-
-## Arquitectura conceptual
-
-``` text
-                         Docker Compose
-                              │
-       ┌──────────────────────┼──────────────────────┐
-       │                      │                      │
-   Hadoop/HDFS              Hive                  Spark
-       │                      │
- ┌─────┴─────┐        ┌──────┴─────────┐
- │           │        │                │
-NameNode  DataNode  HiveServer2    Hive Metastore
-                                      │
-                                  PostgreSQL
-
-       ┌──────────────────────┬──────────────────────┐
-       │                      │                      │
-     Kafka                ZooKeeper                NiFi
-
-       ┌──────────────────────┬──────────────────────┐
-       │                      │                      │
-      Hue                  Zeppelin             StreamSets
-```
-
-------------------------------------------------------------------------
-
-## How to cite this repository
-
-If you use this infrastructure in research or technical work, please
-cite:
-
-López-Núñez, J. (2026).\
-*Hadoop Infrastructure for Big Data using Docker Compose* (Version
-2.0.0) \[Software\].\
-Zenodo. https://doi.org/10.5281/zenodo.22645069
-
-For the repository as a whole and all versions, use the conceptual DOI:
-https://doi.org/10.5281/zenodo.18968437
-
-------------------------------------------------------------------------
-
-## License
-
-This project is distributed under the **GPL-2.0** license.
-
-------------------------------------------------------------------------
-
-## Additional information
-
-Blog de Julio López-Núñez:\
-https://juliopezblog.wordpress.com/
+docker ps
+
+3. Iniciar la ingesta desde Hacker News hacia Kafka
+KAFKA_BOOTSTRAP_HOST=localhost:9092 \
+KAFKA_TOPIC=hn_top_stories \
+TOP_N=100 \
+INTERVALO_S=120 \
+python3 proyecto/productor/productor.py
+
+4. Iniciar la captura en tiempo real con Spark Streaming
+docker exec -it spark-master /spark/bin/spark-submit \
+  --master "local[1]" \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.11:2.4.0 \
+  /opt/app/captura_streaming.py
+
+5. Calcular los indicadores en batch y generar los JSON
+docker exec spark-master /spark/bin/spark-submit \
+  --master "local[1]" \
+  /opt/app/indicadores_batch.py
+
+6. Publicar en Google Sheets y validar consistencia
+SHEET_ID=1DKbF4oDINJNd8ZDIln70S4tpX5HHIyYjkDJ2kQaxLaA .venv/bin/python proyecto/publicacion/push_to_sheets.py
+SHEET_ID=1DKbF4oDINJNd8ZDIln70S4tpX5HHIyYjkDJ2kQaxLaA .venv/bin/python proyecto/publicacion/validar_sheets.py
